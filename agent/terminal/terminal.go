@@ -228,13 +228,25 @@ func closeSession(requestID string, expected *terminalSession) {
 	_ = gracefulClose(term)
 }
 
+// gracefulClose tears the session down. By default it only closes the PTY: the
+// shell is hung up by Close (SIGHUP for the session leader on Unix), which is
+// what a real terminal does when the window goes away.
+//
+// Typing Ctrl+C/Ctrl+D/exit into the PTY is destructive whenever something other
+// than the prompt owns the foreground — an editor, a pager, or a multiplexer
+// such as tmux/screen would swallow those keystrokes and act on them — so it is
+// opt-in via --web-ssh-exit-keystrokes.
 func gracefulClose(term Terminal) error {
-	gracefulShutdown(term)
+	if flags.WebSshKeystrokes {
+		injectExitKeystrokes(term)
+	}
 	return term.Close()
 }
 
-// gracefulShutdown 尝试优雅地关闭终端
-func gracefulShutdown(term Terminal) {
+// injectExitKeystrokes reproduces the historical close behaviour: three Ctrl+C,
+// one Ctrl+D and "exit" are typed into the PTY before teardown. Only reached
+// when --web-ssh-exit-keystrokes is set.
+func injectExitKeystrokes(term Terminal) {
 	for i := 0; i < 3; i++ {
 		if _, err := term.Write([]byte{3}); err != nil {
 			return

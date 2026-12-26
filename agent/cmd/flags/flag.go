@@ -6,6 +6,7 @@ type Config struct {
 	AutoDiscoveryKey     string  `json:"auto_discovery_key" env:"AGENT_AUTO_DISCOVERY_KEY"`         // 自动发现密钥
 	DisableAutoUpdate    bool    `json:"disable_auto_update" env:"AGENT_DISABLE_AUTO_UPDATE"`       // 禁用自动更新
 	DisableWebSsh        bool    `json:"disable_web_ssh" env:"AGENT_DISABLE_WEB_SSH"`               // 禁用远程控制（web ssh 和 rce）
+	WebSshKeystrokes     bool    `json:"web_ssh_keystrokes" env:"AGENT_WEB_SSH_KEYSTROKES"`         // Web SSH 关闭前向 PTY 键入 Ctrl+C/Ctrl+D/exit（旧行为；前台有 tmux/vim 时会误输入）
 	MemoryModeAvailable  bool    `json:"memory_mode_available" env:"AGENT_MEMORY_MODE_AVAILABLE"`   // [deprecated] 已弃用，请使用 MemoryIncludeCache
 	Token                string  `json:"token" env:"AGENT_TOKEN"`                                   // Token
 	TokenFile            string  `json:"token_file" env:"AGENT_TOKEN_FILE"`                         // 从文件读取 Token；避免 token 出现在进程命令行

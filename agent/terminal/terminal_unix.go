@@ -3,16 +3,22 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
 )
+
+// closeGracePeriod 是 Close 等待 shell 挂断的最长时间，超时后只对会话首进程升级
+// 到 SIGKILL。留成变量，测试不必真等 5 秒。
+var closeGracePeriod = 5 * time.Second
 
 // newTerminalImpl 创建一个新的终端实例。
 // 它会尝试根据用户配置文件查找默认 shell，如果失败则回退到常见 shell。
@@ -110,25 +116,33 @@ func buildMotdShellCommand(shell string) *exec.Cmd {
 type unixTerminal struct {
 	tty *os.File  // 伪终端设备文件
 	cmd *exec.Cmd // 启动的 shell 进程命令
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
-// Close 关闭终端，并尝试优雅地终止 shell 进程及其子进程。
+// Close 关闭终端：只挂断持有该 PTY 的 shell（会话首进程），不向整个进程组发信号。
+//
+// 旧实现对 -pgid 依次发 SIGTERM/SIGKILL，会把从 Web SSH 里启动的后台任务（nohup、
+// 守护进程，以及部分多路复用器的子进程）一并杀掉，而这些进程跟浏览器标签页无关。
+// 现在跟真实终端关窗一致：先给会话首进程 SIGHUP，超时后只对这一个 PID 升级到
+// SIGKILL，最后关闭 PTY master——内核会向该终端的前台进程组补发 SIGHUP，前台程序
+// （vim、sleep 之类）照常退出，忽略 SIGHUP 的后台任务继续存活。
 func (t *unixTerminal) Close() error {
+	t.closeOnce.Do(func() { t.closeErr = t.close() })
+	return t.closeErr
+}
+
+func (t *unixTerminal) close() error {
 	if t.cmd == nil || t.cmd.Process == nil {
 		return fmt.Errorf("terminal process is already nil or not started")
 	}
+	pid := t.cmd.Process.Pid
 
-	// 获取进程组 ID (PGID)。如果获取失败，则使用进程 PID 作为回退。
-	// 向进程组发送信号可以确保 shell 启动的子进程也能接收到信号。
-	pgid, err := syscall.Getpgid(t.cmd.Process.Pid)
-	if err != nil {
-		log.Printf("Failed to get process group ID for PID %d: %v. Using PID as PGID.\n", t.cmd.Process.Pid, err)
-		pgid = t.cmd.Process.Pid
+	log.Printf("Sending SIGHUP to web ssh session leader %d...\n", pid)
+	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil && !errors.Is(err, syscall.ESRCH) {
+		log.Printf("Failed to send SIGHUP to PID %d: %v\n", pid, err)
 	}
-
-	// 发送 SIGTERM 信号，请求进程组优雅退出
-	log.Printf("Sending SIGTERM to process group %d...\n", pgid)
-	_ = syscall.Kill(-pgid, syscall.SIGTERM) // -pgid 表示发送给进程组
 
 	done := make(chan error, 1)
 	go func() {
@@ -136,31 +150,33 @@ func (t *unixTerminal) Close() error {
 		done <- t.cmd.Wait()
 	}()
 
+	var waitErr error
 	select {
-	case err := <-done:
+	case waitErr = <-done:
 		// 进程已退出
-		if err == nil {
-			return nil
-		}
-		// 如果是 ExitError 且进程已退出，也视为成功关闭
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.Exited() {
-			return nil // 进程已退出，尽管可能不是0状态码，但我们认为它已关闭
-		}
-		return fmt.Errorf("process group did not exit gracefully: %v", err)
-	case <-time.After(5 * time.Second):
-		// 5 秒内未退出，发送 SIGKILL 强制终止
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		// 再次等待，确保进程被杀死，并获取最终的退出状态
-		killErr := <-done
-		if killErr == nil {
-			return nil
-		}
-		if exitErr, ok := killErr.(*exec.ExitError); ok && exitErr.Exited() {
-			return nil
-		}
-		log.Printf("Failed to kill process group %d after SIGKILL: %v\n", pgid, killErr)
-		return fmt.Errorf("failed to kill process group %d: %v", pgid, killErr)
+	case <-time.After(closeGracePeriod):
+		// 超时未退出，只对会话首进程升级为 SIGKILL，不动进程组里的其它进程
+		log.Printf("Web ssh session leader %d ignored SIGHUP, sending SIGKILL\n", pid)
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		waitErr = <-done
 	}
+
+	// 关闭 PTY master：释放 fd，让 readOutput 的阻塞读立刻返回，
+	// 同时由内核向前台进程组补发 SIGHUP。
+	if t.tty != nil {
+		_ = t.tty.Close()
+	}
+
+	// 进程已经退出就算正常关闭，无论是正常退出还是被信号终止。
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		return nil
+	}
+	if waitErr != nil {
+		log.Printf("Failed to reap web ssh session leader %d: %v\n", pid, waitErr)
+		return fmt.Errorf("failed to close web ssh session leader %d: %w", pid, waitErr)
+	}
+	return nil
 }
 
 // Read 从伪终端读取数据。

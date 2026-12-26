@@ -345,6 +345,8 @@ func init() {
 	RootCmd.PersistentFlags().BoolVar(&flags.DisableAutoUpdate, "disable-auto-update", false, "Disable periodic automatic updates (panel-requested updates still work)")
 	RootCmd.PersistentFlags().BoolVar(&printVersion, "version", false, "Print the agent version and exit")
 	RootCmd.PersistentFlags().BoolVar(&flags.DisableWebSsh, "disable-web-ssh", false, "Disable remote control(web ssh and rce)")
+	RootCmd.PersistentFlags().BoolVar(&flags.WebSshKeystrokes, "web-ssh-exit-keystrokes", false,
+		"Type Ctrl+C/Ctrl+D/exit into the PTY before closing a Web SSH session (legacy behaviour; destructive when tmux/vim owns the foreground)")
 	//RootCmd.PersistentFlags().BoolVar(&flags.MemoryModeAvailable, "memory-mode-available", false, "[deprecated]Report memory as available instead of used.")
 	RootCmd.PersistentFlags().Float64VarP(&flags.Interval, "interval", "i", 3.0, "Interval in seconds")
 	RootCmd.PersistentFlags().BoolVarP(&flags.IgnoreUnsafeCert, "ignore-unsafe-cert", "u", false, "Ignore unsafe certificate errors")
